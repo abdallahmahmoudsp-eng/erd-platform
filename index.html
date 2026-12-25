@@ -232,6 +232,21 @@ figcaption{font-size:12.5px;color:var(--dim);margin-top:6px}
   .drawerhead{display:flex}
   .themes button{width:23px;height:23px}
 }
+
+/* ---------- lecture video support ---------- */
+.lecture-video-btn{display:inline-flex;align-items:center;gap:5px;margin-left:10px;padding:3px 9px;border:1px solid var(--line);border-radius:999px;background:var(--chip);color:var(--accent);font-size:11px;line-height:1.3;letter-spacing:0;text-transform:none;vertical-align:middle;white-space:nowrap}
+.lecture-video-btn:hover{border-color:var(--accent)}
+.lecture-video-btn:disabled{opacity:.7;cursor:wait}
+.lecture-video-status{display:inline-block;margin-left:8px;color:var(--dim);font-size:11px;line-height:1.3;letter-spacing:0;text-transform:none;vertical-align:middle}
+.lecture-video-overlay{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.72)}
+.lecture-video-overlay[hidden]{display:none}
+.lecture-video-dialog{width:min(100%,960px);max-height:calc(100vh - 32px);overflow:auto;padding:14px;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow)}
+.lecture-video-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.lecture-video-title{min-width:0;margin:0;font-size:16px;line-height:1.35}
+.lecture-video-close{padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2);color:var(--text);white-space:nowrap}
+.lecture-video-player{display:block;width:100%;max-height:calc(100vh - 120px);background:#000;border-radius:12px}
+@media(max-width:600px){.lecture-video-overlay{padding:8px}.lecture-video-dialog{width:100%;max-height:calc(100vh - 16px);padding:10px}.lecture-video-player{max-height:calc(100vh - 100px)}}
+
 </style>
 </head>
 <body>
@@ -549,6 +564,7 @@ function paintMain(){
     body = renderQuiz(lec, idx, items.length);
   }
   main.innerHTML = '<div id="stickyhead">'+chBar(lec, it.key)+timerBar(minutes)+'</div>' + body;
+  wireLectureVideo(lec);
   wireTimer(minutes, note);
   wireChallenge();
   chStart(lec, it.key);
@@ -719,6 +735,110 @@ function wireContent(lec){
       const pr=overall(); const pc=$("#progchip"); if(pc) pc.textContent = pr.d+" / "+pr.t+" done \u00B7 "+pr.pct+"%";
     };
   });
+}
+
+
+/* ---------------- lecture video support ---------------- */
+function wireLectureVideo(lec){
+  const crumb = $('#main .crumb');
+  if(!crumb || !lec || !lec.id) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'lecture-video-btn';
+  button.textContent = '▶ Video';
+  button.setAttribute('aria-label', 'Watch video for ' + lec.title);
+  button.title = 'Watch video for ' + lec.title;
+  button.addEventListener('click', ()=>openLectureVideo(lec, button));
+  crumb.appendChild(button);
+}
+function setLectureVideoStatus(button, text){
+  let status = button.parentElement.querySelector('.lecture-video-status');
+  if(!text){ if(status) status.remove(); return; }
+  if(!status){
+    status = document.createElement('span');
+    status.className = 'lecture-video-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    button.after(status);
+  }
+  status.textContent = text;
+}
+function ensureLectureVideoDialog(){
+  let overlay = $('#lecture-video-overlay');
+  if(overlay) return overlay;
+  overlay = document.createElement('div');
+  overlay.id = 'lecture-video-overlay';
+  overlay.className = 'lecture-video-overlay';
+  overlay.hidden = true;
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-labelledby', 'lecture-video-title');
+  overlay.innerHTML = '<div class="lecture-video-dialog"><div class="lecture-video-head"><h2 class="lecture-video-title" id="lecture-video-title"></h2><button type="button" class="lecture-video-close" aria-label="Close video">Close</button></div><div class="lecture-video-body"></div></div>';
+  document.body.appendChild(overlay);
+  overlay.querySelector('.lecture-video-close').addEventListener('click', closeLectureVideo);
+  overlay.addEventListener('click', e=>{ if(e.target===overlay) closeLectureVideo(); });
+  document.addEventListener('keydown', e=>{ if(e.key==='Escape' && !overlay.hidden) closeLectureVideo(); });
+  return overlay;
+}
+function closeLectureVideo(){
+  const overlay = $('#lecture-video-overlay');
+  if(!overlay) return;
+  const body = overlay.querySelector('.lecture-video-body');
+  const player = body.querySelector('video');
+  if(player){ player.pause(); player.removeAttribute('src'); player.load(); }
+  body.replaceChildren();
+  overlay.hidden = true;
+  const trigger = overlay._returnFocus;
+  if(trigger && trigger.isConnected) trigger.focus();
+}
+async function openLectureVideo(lec, button){
+  if(button.disabled) return;
+  button.disabled = true;
+  setLectureVideoStatus(button, 'Checking video…');
+  const slug = lec.id;
+  const videoUrl = new URL('videos/' + encodeURIComponent(slug) + '.mp4', document.baseURI).href;
+  const posterUrl = new URL('videos/thumbs/' + encodeURIComponent(slug) + '.jpg', document.baseURI).href;
+  try{
+    const response = await fetch(videoUrl, {method:'HEAD', cache:'no-store'});
+    const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if(!response.ok || !type.startsWith('video/')){
+      setLectureVideoStatus(button, 'Video coming soon');
+      button.disabled = false;
+      return;
+    }
+    let poster = '';
+    try{
+      const posterResponse = await fetch(posterUrl, {method:'HEAD', cache:'no-store'});
+      const posterType = (posterResponse.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if(posterResponse.ok && posterType === 'image/jpeg') poster = posterUrl;
+    }catch(_){ }
+    setLectureVideoStatus(button, '');
+    const overlay = ensureLectureVideoDialog();
+    const body = overlay.querySelector('.lecture-video-body');
+    const title = overlay.querySelector('.lecture-video-title');
+    title.textContent = 'Video · ' + lec.title;
+    const player = document.createElement('video');
+    player.className = 'lecture-video-player';
+    player.controls = true;
+    player.preload = 'none';
+    player.playsInline = true;
+    player.setAttribute('aria-label', 'Video for ' + lec.title);
+    if(poster) player.poster = poster;
+    player.src = videoUrl;
+    player.addEventListener('error', ()=>{
+      closeLectureVideo();
+      setLectureVideoStatus(button, 'Video coming soon');
+      button.disabled = false;
+    }, {once:true});
+    body.replaceChildren(player);
+    overlay._returnFocus = button;
+    overlay.hidden = false;
+    overlay.querySelector('.lecture-video-close').focus();
+    button.disabled = false;
+  }catch(_){
+    setLectureVideoStatus(button, 'Video coming soon');
+    button.disabled = false;
+  }
 }
 
 /* ---------------- nav (mobile) ---------------- */
